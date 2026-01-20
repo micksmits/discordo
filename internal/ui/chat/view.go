@@ -23,6 +23,7 @@ const (
 	mentionsListPageName    = "mentionsList"
 	attachmentsListPageName = "attachmentsList"
 	confirmModalPageName    = "confirmModal"
+	channelPickerPageName   = "channelPicker"
 )
 
 type View struct {
@@ -190,9 +191,68 @@ func (v *View) onInputCapture(event *tcell.EventKey) *tcell.EventKey {
 	case v.cfg.Keys.ToggleGuildsTree:
 		v.toggleGuildsTree()
 		return nil
+	case v.cfg.Keys.OpenChannelPicker:
+		v.showChannelPicker()
+		return nil
 	}
 
 	return event
+}
+
+func (v *View) showChannelPicker() {
+	if v.state == nil {
+		return
+	}
+	picker := newChannelPicker(v)
+	v.AddAndSwitchToPage(channelPickerPageName, ui.Centered(picker, 60, 20), true).
+		ShowPage(flexPageName)
+}
+
+func (v *View) selectChannel(channelID discord.ChannelID) {
+	channel, err := v.state.Cabinet.Channel(channelID)
+	if err != nil {
+		slog.Error("failed to get channel", "channel_id", channelID, "err", err)
+		return
+	}
+
+	if channel.GuildID.IsValid() {
+		go v.state.MemberState.Subscribe(channel.GuildID)
+	}
+
+	go v.state.ReadState.MarkRead(channel.ID, channel.LastMessageID)
+
+	limit := v.cfg.MessagesLimit
+	messages, err := v.state.Messages(channel.ID, uint(limit))
+	if err != nil {
+		slog.Error("failed to get messages", "err", err, "channel_id", channel.ID, "limit", limit)
+		return
+	}
+
+	if guildID := channel.GuildID; guildID.IsValid() {
+		v.messagesList.requestGuildMembers(guildID, messages)
+	}
+
+	v.SetSelectedChannel(channel)
+	v.clearTypers()
+	v.messageInput.stopTypingTimer()
+
+	v.messagesList.reset()
+	v.messagesList.setTitle(*channel)
+	v.messagesList.setMessages(messages)
+	v.messagesList.ScrollToEnd()
+
+	v.guildsTree.navigateToChannel(channelID)
+
+	hasNoPerm := channel.Type != discord.DirectMessage && channel.Type != discord.GroupDM && !v.state.HasPermissions(channel.ID, discord.PermissionSendMessages)
+	v.messageInput.SetDisabled(hasNoPerm)
+	if hasNoPerm {
+		v.messageInput.SetPlaceholder("You do not have permission to send messages in this channel.")
+	} else {
+		v.messageInput.SetPlaceholder("Message...")
+		if v.cfg.AutoFocus {
+			v.app.SetFocus(v.messageInput)
+		}
+	}
 }
 
 func (v *View) showConfirmModal(prompt string, buttons []string, onDone func(label string)) {

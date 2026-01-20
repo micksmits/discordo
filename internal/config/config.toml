@@ -52,6 +52,8 @@ focus_previous = "Ctrl+H"
 focus_next = "Ctrl+L"
 # Hide/show the guilds tree.
 toggle_guilds_tree = "Ctrl+B"
+# Open the channel picker for quick navigation.
+open_channel_picker = "Ctrl+P"
 quit = "Ctrl+C"
 # Log out and remove the authentication token from keyring.
 # Requires re-login upon restart.

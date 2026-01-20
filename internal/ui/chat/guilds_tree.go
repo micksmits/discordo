@@ -171,16 +171,13 @@ func (gt *guildsTree) onSelected(node *tview.TreeNode) {
 			return
 		}
 
-		// Handle forum channels differently - they contain threads, not direct messages
 		if channel.Type == discord.GuildForum {
-			// Get all channels from the guild - this includes active threads from GuildCreateEvent
 			allChannels, err := gt.chatView.state.Cabinet.Channels(channel.GuildID)
 			if err != nil {
 				slog.Error("failed to get channels for forum threads", "err", err, "guild_id", channel.GuildID)
 				return
 			}
 
-			// Filter for threads that belong to this forum channel
 			var forumThreads []discord.Channel
 			for _, ch := range allChannels {
 				if ch.ParentID == channel.ID && (ch.Type == discord.GuildPublicThread ||
@@ -190,48 +187,15 @@ func (gt *guildsTree) onSelected(node *tview.TreeNode) {
 				}
 			}
 
-			// Add threads as child nodes
 			for _, thread := range forumThreads {
 				gt.createChannelNode(node, thread)
 			}
 
-			// Expand the node to show threads
 			node.SetExpanded(true)
 			return
 		}
 
-		go gt.chatView.state.ReadState.MarkRead(channel.ID, channel.LastMessageID)
-
-		limit := gt.cfg.MessagesLimit
-		messages, err := gt.chatView.state.Messages(channel.ID, uint(limit))
-		if err != nil {
-			slog.Error("failed to get messages", "err", err, "channel_id", channel.ID, "limit", limit)
-			return
-		}
-
-		if guildID := channel.GuildID; guildID.IsValid() {
-			gt.chatView.messagesList.requestGuildMembers(guildID, messages)
-		}
-
-		gt.chatView.SetSelectedChannel(channel)
-		gt.chatView.clearTypers()
-		gt.chatView.messageInput.stopTypingTimer()
-
-		gt.chatView.messagesList.reset()
-		gt.chatView.messagesList.setTitle(*channel)
-		gt.chatView.messagesList.setMessages(messages)
-		gt.chatView.messagesList.ScrollToEnd()
-
-		hasNoPerm := channel.Type != discord.DirectMessage && channel.Type != discord.GroupDM && !gt.chatView.state.HasPermissions(channel.ID, discord.PermissionSendMessages)
-		gt.chatView.messageInput.SetDisabled(hasNoPerm)
-		if hasNoPerm {
-			gt.chatView.messageInput.SetPlaceholder("You do not have permission to send messages in this channel.")
-		} else {
-			gt.chatView.messageInput.SetPlaceholder("Message...")
-			if gt.cfg.AutoFocus {
-				gt.chatView.app.SetFocus(gt.chatView.messageInput)
-			}
-		}
+		gt.chatView.selectChannel(ref)
 
 	case nil: // Direct messages folder
 		channels, err := gt.chatView.state.PrivateChannels()
@@ -256,6 +220,56 @@ func (gt *guildsTree) onSelected(node *tview.TreeNode) {
 			gt.createChannelNode(node, c)
 		}
 	}
+}
+
+func (gt *guildsTree) navigateToChannel(channelID discord.ChannelID) {
+	channel, err := gt.chatView.state.Cabinet.Channel(channelID)
+	if err != nil {
+		slog.Error("failed to get channel for navigation", "channel_id", channelID, "err", err)
+		return
+	}
+
+	var guildNode *tview.TreeNode
+	var dmNode *tview.TreeNode
+
+	gt.GetRoot().Walk(func(node, parent *tview.TreeNode) bool {
+		switch ref := node.GetReference().(type) {
+		case discord.GuildID:
+			if ref == channel.GuildID {
+				guildNode = node
+				return false
+			}
+		case nil:
+			if node.GetText() == "Direct Messages" {
+				dmNode = node
+			}
+		}
+		return true
+	})
+
+	var parentNode *tview.TreeNode
+	if channel.GuildID.IsValid() {
+		parentNode = guildNode
+	} else {
+		parentNode = dmNode
+	}
+
+	if parentNode == nil {
+		return
+	}
+
+	if len(parentNode.GetChildren()) == 0 {
+		gt.onSelected(parentNode)
+	}
+	parentNode.SetExpanded(true)
+
+	parentNode.Walk(func(node, parent *tview.TreeNode) bool {
+		if node.GetReference() == channelID {
+			gt.SetCurrentNode(node)
+			return false
+		}
+		return true
+	})
 }
 
 func (gt *guildsTree) collapseParentNode(node *tview.TreeNode) {
